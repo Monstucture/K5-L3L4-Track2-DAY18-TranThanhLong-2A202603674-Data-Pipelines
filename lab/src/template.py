@@ -176,8 +176,34 @@ def consume_batch_with_sink(
         6. Return number of processed messages.
     """
     # TODO 4: Replace placeholder with at-least-once consumer loop.
-    _ = (broker, topic, group_id, sink, crash_after_n)
-    return 0
+    messages = broker.poll_ordered_by_lsn(topic, group_id)
+    processed_count = 0
+    max_offsets = {}
+    for msg in messages:
+        max_offsets[msg.partition] = max(max_offsets.get(msg.partition, -1), msg.offset)
+        if msg.value is None:
+            processed_count += 1
+            continue
+        op = msg.value["op"]
+        lsn = int(msg.value["lsn"])
+        if sink.mode == "merge":
+            if op in ("c", "u", "r"):
+                sink.upsert_shipment(msg.value["after"], lsn)
+            elif op == "d":
+                sink.delete_shipment(msg.key, lsn)
+        elif sink.mode == "append":
+            if op in ("c", "u", "r"):
+                sink.append_shipment(msg.value["after"], lsn)
+            # Ignore 'd' for append-only sink
+        processed_count += 1
+        if crash_after_n is not None and processed_count == crash_after_n:
+            raise SimulatedCrashError(f"Simulated crash after processing {crash_after_n} messages.")
+    broker.commit_offsets(group_id, {p: o + 1 for p, o in max_offsets.items()})
+
+    return processed_count
+
+
+    
 
 
 def run_crash_and_replay_proof(
@@ -209,24 +235,8 @@ def run_crash_and_replay_proof(
         - replay_extra_rows: int (append_count - append_baseline_count)
     """
     # TODO 5: Implement Golden Run vs. Merge Crash-Replay vs. Append Crash-Replay.
-    _ = (events_path, crash_after_n)
-    return {
-        "golden_count": 0,
-        "golden_total_cod_vnd": 0,
-        "golden_sha256": "",
-        "merge_count": 0,
-        "merge_total_cod_vnd": 0,
-        "merge_sha256": "",
-        "merge_matches_golden": False,
-        "append_count": 0,
-        "append_total_cod_vnd": 0,
-        "append_sha256": "",
-        "append_corrupted": False,
-        "append_baseline_count": 0,
-        "append_baseline_total_cod_vnd": 0,
-        "append_baseline_sha256": "",
-        "replay_extra_rows": 0,
-    }
+    events_path = events_path or RAW_DATA_DIR / "logix_cod_events.jsonl"
+    
 
 
 # =============================================================================
