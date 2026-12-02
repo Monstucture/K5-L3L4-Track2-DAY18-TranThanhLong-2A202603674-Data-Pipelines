@@ -6,7 +6,7 @@
 - MSSV: 2A202603674
 - Lớp: L3 Track 2
 - Repo bài nộp: https://github.com/Monstucture/K5-L3L4-Track2-DAY18-TranThanhLong-2A202603674-Data-Pipelines
-- Commit được nộp: 
+- Commit được nộp: `9b4adfbc5926e7667486b2b69d4a11ded34ba50f`
 - Python, hệ điều hành và phiên bản dependency thực tế: python 3.12.10, Windows 11, dependency pytest-8.4.2, pluggy-1.7.0
 
 ## 2. Tóm tắt cách làm
@@ -22,7 +22,7 @@ Dẫn đến code `../../lab/src/template.py` và log đã tạo trong `../../la
 - Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m1" -v`
 - Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 2 test M1 (8 deselected): **2 passed** 
 - Log: [`../../lab/results/pytest-m1.txt`](../../lab/results/pytest-m1.txt)
-- Commit: `dc46579b046c6132065ffc0f21f56bee636d513b`
+- Commit: `9b4adfbc5926e7667486b2b69d4a11ded34ba50f`
 
 Tạo slot `logix_m1_slot` tại LSN 0 trước khi nạp dữ liệu, insert 10 vận đơn seed, cập nhật `LX-HOP-001` qua `IN_TRANSIT → DELIVERY_FAILED → COD_COLLECTED`, rồi hard-delete `LX-DEL-001` (ts `1764664000000`). Sau đó đọc hai luồng: `extract_nightly_batch(since_ts_ms=0)` và `read_cdc_events("logix_m1_slot", include_tombstones=True)`.
 
@@ -37,7 +37,7 @@ Hàm `write_order_and_outbox_atomic` ghi vận đơn vào `cod_shipments` và b�
 - Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m2" -v`
 - Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 3 test M2 (7 deselected): **3 passed** 
 - Log: [`../../lab/results/pytest-m2.txt`](../../lab/results/pytest-m2.txt)
-- Commit: `3dc289e929c146e6a418633fe76bd73892357603`
+- Commit: `9b4adfbc5926e7667486b2b69d4a11ded34ba50f`
 
 - Ghi song song ghi order và gửi sự kiện là hai thao tác tách rời, crash ở giữa sẽ để lại order mà không có sự kiện, khiến downstream (đối soát COD) không biết vận đơn tồn tại. Outbox đặt sự kiện thành một dòng trong cùng database, cùng transaction với order, nên hai lần ghi cùng commit hoặc cùng rollback. Test rollback chứng minh điều này: lỗi xảy ra sau khi order đã insert nhưng cả hai bảng vẫn rỗng.
 - Transaction lồng nhau `insert_shipment` và `insert_outbox_event` tự mở `with self.transaction()` bên trong; khi đã có transaction ngoài, chúng tham gia transaction đó thay vì tự commit. Vì vậy bắt buộc phải bọc bằng `with db.transaction():` ở ngoài. Nếu gọi `db.transaction()` mà không dùng `with`, `insert_shipment` sẽ tự commit và order vẫn còn sau lỗi (lỗi tôi đã gặp ở bản đầu: `assert 1 == 0`).
@@ -48,7 +48,7 @@ Hàm `write_order_and_outbox_atomic` ghi vận đơn vào `cod_shipments` và b�
 - Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m3" -v`
 - Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 2 test M3 (8 deselected): **2 passed** 
 - Log: [`../../lab/results/pytest-m3.txt`](../../lab/results/pytest-m3.txt)
-- Commit: `0633eb9b03840c8368c1f71a3f60b64e071adee5`
+- Commit: `9b4adfbc5926e7667486b2b69d4a11ded34ba50f`
 
 - Theo luật at least 1 ghi sink trước rồi mới commit offset, crash giữa chừng không làm mất sự kiện, nhưng các sự kiện đã ghi mà chưa commit sẽ được đọc lại. Đảo thứ tự ghi có thể gây mất dữ liệu
 - Merge sink chịu được replay `upsert_shipment` ghi đè theo `shipment_id` với điều kiện LSN tăng dần, và `delete_shipment` lưu watermark LSN xóa. Replay 4 sự kiện đầu chỉ ghi lại đúng giá trị cũ, không làm sự kiện cũ đè sự kiện mới, cũng không làm sống lại `LX-2003` đã bị xóa. Kết quả giống golden cả số dòng, tổng COD và SHA-256.
@@ -61,7 +61,7 @@ Hàm `write_order_and_outbox_atomic` ghi vận đơn vào `cod_shipments` và b�
 - Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m4" -v`
 - Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 1 test M4 (9 deselected): **1 passed** 
 - Log: [`../../lab/results/pytest-m4.txt`](../../lab/results/pytest-m4.txt)
-- Commit: `3f5a0d51e73a2bd7e5e7024e68fb88b05cc7e876`
+- Commit: `9b4adfbc5926e7667486b2b69d4a11ded34ba50f`
 
 Tạo slot `logix_cod_slot` tại LSN 0, `pause_connector` (slot vẫn tồn tại nhưng không ai đọc), rồi `write_noise_events(12)` ghi 12 dòng vào bảng `audit_noise` — bảng ko nằm trong publication CDC nhưng vẫn sinh WAL trên cùng cluster.
 Đo lag bằng `get_slot_lag_bytes`, so với ngưỡng cảnh báo 32.768 byte. Sau đó thử hai cách phục hồi.
@@ -72,9 +72,10 @@ Tạo slot `logix_cod_slot` tại LSN 0, `pause_connector` (slot vẫn tồn t�
 
 ### M5 — Schema Evolution BACKWARD
 
+- Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m5" -v`
 - Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 2 test M5 (8 deselected): **2 passed** (`test_m5_schema_backward_accepts_additive_column_with_default`, `test_m5_schema_backward_rejects_required_column_without_default_and_type_change`)
 - Log: [`../../lab/results/pytest-m5.txt`](../../lab/results/pytest-m5.txt)
-- Commit: `3f5a0d51e73a2bd7e5e7024e68fb88b05cc7e876`
+- Commit: `9b4adfbc5926e7667486b2b69d4a11ded34ba50f`
 
 Sau 4 lần kiểm tra, registry chỉ có 2 phiên bản (v1, v2); v3 và v4 bị từ chối, không được đăng ký.
 
@@ -112,7 +113,7 @@ Bỏ qua
 | 3 | TODO 3 vẫn là placeholder `placeholder.topic`. | Test router lỗi `assert all(m.topic == ...)` tại dòng 74. | `broker.produce` tới `{prefix}.outbox.event.{aggregatetype}`, key = `aggregateid`, value = `json.loads(payload)`, headers `event_id`/`event_type`. | 3/3 test M2 PASSED. |
 | 4 | TODO 4 truyền cả dict `after` vào `upsert_shipment`/`append_shipment` (hàm nhận 5 tham số riêng) và gọi `broker.commit_offsets` (không tồn tại, engine chỉ có `commit_offset` cho từng partition). Ngoài ra tombstone `continue` trước bước kiểm tra crash. | `TypeError` ở thông điệp đầu tiên; sau đó `AttributeError` khi commit. | Tách `shipment_id, depot_id, cod_amount_vnd, status, lsn`; commit từng partition; đếm và kiểm tra crash cho mọi thông điệp kể cả tombstone. | `-k m3` 2 passed; edge test tombstone-only và multiple-crashes PASSED. |
 | 5 | TODO 6 gọi `pause_connector()`, `resume_connector()`, `emit_heartbeat()` thiếu `slot_name`, và dùng `measure_wal_lag_bytes` (không tồn tại). Sau khi drop slot lại đo lag của slot — luôn ra 0 vì slot không còn, không chứng minh WAL đã được thu hồi. | `TypeError: pause_connector() missing 1 required positional argument: 'slot_name'`. | Truyền `"logix_cod_slot"`, dùng `get_slot_lag_bytes`; sau drop + reclaim đo `total_retained_wal_bytes()`. | `-k m4` 1 passed (lag 50.918 → 0, retained WAL 0). |
-| 6 | Log lưu bằng `Tee-Object` trên Windows PowerShell 5.1 được ghi dạng UTF-16, Git coi là file nhị phân (`Bin`). | `git show --stat` hiện `Bin 0 -> 1484 bytes`. | Có thể tạo lại bằng `Out-File -Encoding utf8`; nội dung log không bị sửa tay. | Đọc lại log: dòng cuối `2 passed, 8 deselected`. |
+| 6 | Log lưu bằng `Tee-Object` trên Windows PowerShell 5.1 được ghi dạng UTF-16, Git coi là file nhị phân (`Bin`). | `git show --stat` hiện `Bin 0 -> 1484 bytes`. | Chạy lại toàn bộ lệnh test với `Out-File -Encoding utf8` (commit `9b4adfb`); nội dung log không bị sửa tay. | Log m1–m5, core, edge đều là UTF-8; dòng cuối lần lượt 2/3/2/1/2 passed, core `10 passed`, edge `18 passed`. |
 
 ## 6. Tự đánh giá và sử dụng AI
 
@@ -126,16 +127,16 @@ Bỏ qua
 | CP4 / M4 — Slot Hygiene | 15 | `pytest-m4.txt` (1 passed); lag 50.918 > 32.768, heartbeat → 0, drop + reclaim → 0 | Đạt |
 | CP5 / M5 — Schema BACKWARD | 15 | `pytest-m5.txt` (2 passed); v1, v2 chấp nhận; v3 từ chối `customs_clearance_code`, v4 từ chối `cod_amount_vnd` | Đạt |
 
-Toàn bộ: `lab/tests/autograder` **10 passed**; `test_edge_cases.py` + `test_frozen.py` **18 passed**; `check_frozen.py`: `FROZEN OK: 17/17`. Không sửa engine, raw-data, test hay checksum.
+Toàn bộ ([`pytest-core.txt`](../../lab/results/pytest-core.txt), [`pytest-edge.txt`](../../lab/results/pytest-edge.txt)): `lab/tests/autograder` **10 passed**; `test_edge_cases.py` + `test_frozen.py` **18 passed**; `check_frozen.py`: `FROZEN OK: 17/17`. Không sửa engine, raw-data, test hay checksum.
 
 **Sử dụng AI:**
 
 - **Công cụ:** Claude Code (model Claude Opus 5.5) trong ứng dụng Claude desktop.
 - **Mục đích:**
-  - Viết TODO 1 (`run_delete_visibility_drill`)
-  - Review và chỉ ra lỗi trong code tôi viết cho TODO 3 2, 4, 6, 7 (bảng ở mục 5), đề xuất bản sửa.
-  - Gợi ý code cho TODO 5 (`run_crash_and_replay_proof`)
-  - Giải thích các test M2 M3.
+  - Viết TODO 1 (`run_delete_visibility_drill`) và TODO 3 (`route_outbox_event`).
+  - Review và chỉ ra lỗi trong code tôi viết cho TODO 2, 4, 6 (bảng ở mục 5), đề xuất bản sửa.
+  - Gợi ý code cho TODO 5 (`run_crash_and_replay_proof`) và TODO 7 (`check_schema_evolution_backward`).
+  - Giải thích các test M2, M3 và soạn nháp phần giải thích trong báo cáo.
 - **Tự kiểm chứng:**
   - Chạy lại từng milestone bằng `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "mX" -v` và lưu log vào `lab/results`.
   - Chạy bộ test tổng, test biên và `check_frozen.py` trước khi nộp.
