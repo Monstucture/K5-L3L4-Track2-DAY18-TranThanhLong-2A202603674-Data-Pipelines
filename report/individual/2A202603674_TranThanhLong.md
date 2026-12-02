@@ -45,37 +45,100 @@ Hàm `write_order_and_outbox_atomic` ghi vận đơn vào `cod_shipments` và b�
 
 ### M3 — Crash-and-Replay Proof
 
-
-
 - Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m3" -v`
-- Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 3 test M2 (7 deselected): **3 passed** 
+- Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 2 test M3 (8 deselected): **2 passed** 
 - Log: [`../../lab/results/pytest-m3.txt`](../../lab/results/pytest-m3.txt)
-- Commit: `3dc289e929c146e6a418633fe76bd73892357603`
+- Commit: `0633eb9b03840c8368c1f71a3f60b64e071adee5`
+
+- Theo luật at least 1 ghi sink trước rồi mới commit offset, crash giữa chừng không làm mất sự kiện, nhưng các sự kiện đã ghi mà chưa commit sẽ được đọc lại. Đảo thứ tự ghi có thể gây mất dữ liệu
+- Merge sink chịu được replay `upsert_shipment` ghi đè theo `shipment_id` với điều kiện LSN tăng dần, và `delete_shipment` lưu watermark LSN xóa. Replay 4 sự kiện đầu chỉ ghi lại đúng giá trị cũ, không làm sự kiện cũ đè sự kiện mới, cũng không làm sống lại `LX-2003` đã bị xóa. Kết quả giống golden cả số dòng, tổng COD và SHA-256.
+- Append sink bị hỏng `append_shipment` là INSERT mù, mỗi lần replay thêm một dòng mới. 4 thông điệp replay tạo ra đúng 4 dòng trùng làm tổng COD tăng thêm 3.050.000 đồng.
+- Tombstone (`value=None`) được bỏ qua khi ghi sink nhưng vẫn được đếm và commit offset, nên không bị đọc lại mãi.
+
 
 ### M4 — Replication Slot Hygiene
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: Lag vượt 32.768 byte; heartbeat đưa lag về 0; drop slot và reclaim đưa retained WAL về 0.
+- Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m4" -v`
+- Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 1 test M4 (9 deselected): **1 passed** 
+- Log: [`../../lab/results/pytest-m4.txt`](../../lab/results/pytest-m4.txt)
+- Commit: `3f5a0d51e73a2bd7e5e7024e68fb88b05cc7e876`
+
+Tạo slot `logix_cod_slot` tại LSN 0, `pause_connector` (slot vẫn tồn tại nhưng không ai đọc), rồi `write_noise_events(12)` ghi 12 dòng vào bảng `audit_noise` — bảng ko nằm trong publication CDC nhưng vẫn sinh WAL trên cùng cluster.
+Đo lag bằng `get_slot_lag_bytes`, so với ngưỡng cảnh báo 32.768 byte. Sau đó thử hai cách phục hồi.
+
+- WAL phình replication slot giữ `confirmed_flush_lsn`; server không được xóa WAL sau vị trí đó vì slot có thể còn cần. Khi connector dừng, LSN không tiến, nên mọi WAL mới bị giữ lại. 12 lần ghi khoảng 4 KB mỗi lần đẩy lag lên 50.918 byte, vượt ngưỡng 32.768. Ở production, tình trạng này kéo dài có thể làm đầy ổ đĩa và dừng database nguồn.
+- Phục hồi A — heartbeat khi connector chạy lại nhưng bảng được theo dõi không có thay đổi, slot vẫn không tiến được qua đoạn WAL nhiễu. `emit_heartbeat` ghi vào bảng `debezium_heartbeat` (thuộc publication) và đẩy `confirmed_flush_lsn` lên LSN của heartbeat, nên lag về 0. Đây là vai trò của `heartbeat.action.query` trong Debezium.
+- Phục hồi B khi connector dừng lâu dài, cách an toàn là xóa slot để không còn gì giữ WAL, dọn WAL cũ: 13 bản ghi WAL (12 noise + 1 heartbeat) được thu hồi, retained WAL từ 51.087 byte về 0. Đánh đổi: khi bật lại connector phải tạo slot mới và snapshot lại vì phần lịch sử đã mất.
 
 ### M5 — Schema Evolution BACKWARD
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: v1 và v2 được chấp nhận; v3 và v4 bị từ chối với lý do và tên trường cụ thể.
+- Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 2 test M5 (8 deselected): **2 passed** (`test_m5_schema_backward_accepts_additive_column_with_default`, `test_m5_schema_backward_rejects_required_column_without_default_and_type_change`)
+- Log: [`../../lab/results/pytest-m5.txt`](../../lab/results/pytest-m5.txt)
+- Commit: `3f5a0d51e73a2bd7e5e7024e68fb88b05cc7e876`
+
+Sau 4 lần kiểm tra, registry chỉ có 2 phiên bản (v1, v2); v3 và v4 bị từ chối, không được đăng ký.
+
+- BACKWARD nghĩa là consumer dùng schema **mới** phải đọc được dữ liệu do producer ghi bằng schema **cũ**. Dữ liệu cũ trong Kafka không được ghi lại, nên mọi thay đổi phải để consumer mới tự xử lý được bản ghi cũ.
+- V2 Bản ghi cũ không có `cod_fee_vnd`, consumer mới điền `default = 0`.
+- V3 bị từ chối bản ghi cũ không có `customs_clearance_code`, trường lại bắt buộc và không có default, nên consumer mới không có giá trị để điền và giải mã thất bại.
+- V4 bị từ chối  dữ liệu cũ lưu `cod_amount_vnd` dạng `int`, consumer mới chờ `string`; đổi kiểu làm hỏng việc đọc, đặc biệt nguy hiểm vì đây là số tiền thu hộ.
+- Schema bị từ chối không được đăng ký, nên lần kiểm tra sau vẫn so với phiên bản hợp lệ cuối cùng (v2), không bị một schema hỏng làm lệch.
 
 ### Tham khảo Docker/dbt (tùy chọn, không cộng điểm)
 
-Nếu đọc phần tham khảo, giải thích publication, replication slot, Outbox Event Router và dbt đối chiếu với engine của Lab 18. Không cần nộp log pytest stretch; nếu bỏ qua, ghi rõ.
+Bỏ qua
 
 ## 4. Quyết định kỹ thuật
 
-Chọn một quyết định ảnh hưởng kết quả, giải thích đầu vào/đầu ra và đánh đổi. Phân biệt khái niệm production với phần engine mô phỏng.
+**Quyết định: consumer ghi sink trước, commit offset sau (at-least-once) và dựa vào sink idempotent (merge/upsert theo LSN) để chịu replay.**
+
+- **Đầu vào:** 14 thông điệp CDC trong `logix_cod_events.jsonl` (6 `c`, 6 `u`, 1 `d`, 1 tombstone), đọc theo thứ tự LSN bằng `poll_ordered_by_lsn`.
+- **Cách làm:** trong `consume_batch_with_sink`, mỗi thông điệp được ghi vào sink trước; chỉ khi cả batch xong mới `commit_offset(offset + 1)` cho từng partition. Crash giả lập (`SimulatedCrashError`) xảy ra **trước** khi commit, nên lần chạy sau đọc lại từ offset cũ.
+- **Đầu ra:** merge sink sau crash + replay khớp golden (5 dòng, 2.650.000 đồng, cùng SHA-256); append sink tăng từ 12 lên 16 dòng (+3.050.000 đồng).
+- **Đánh đổi:**
+  - Commit trước, ghi sau (at-most-once) thì không trùng nhưng crash sẽ **mất** sự kiện — với tiền thu hộ COD, mất sự kiện tệ hơn trùng sự kiện vì khó phát hiện.
+  - At-least-once không mất dữ liệu nhưng **chắc chắn có trùng** khi replay, nên sink bắt buộc phải idempotent. Merge sink làm được nhờ khóa `shipment_id`, điều kiện LSN tăng dần và watermark xóa (không làm sống lại `LX-2003`). Append sink không làm được nên bị hỏng.
+  - Exactly-once (transaction Kafka + ghi sink và offset trong cùng transaction) loại bỏ trùng lặp nhưng phức tạp và phụ thuộc hạ tầng; với sink upsert thì at-least-once + idempotent đã cho kết quả cuối đúng.
+- **Production và mô phỏng:**
+  - Production: Debezium đọc WAL Postgres qua replication slot, Kafka thật với consumer group commit offset lên broker, sink là kho dữ liệu dùng `MERGE`/upsert.
+  - Lab: `SourceDatabase` (SQLite) mô phỏng WAL bằng bảng `wal_log`; `LocalKafkaBroker` là broker trong bộ nhớ, partition theo hash của key, offset lưu trong dict; `CodSinkTable` là SQLite in-memory. Crash là exception do code ném ra, không phải tiến trình chết thật; không có mạng, không có rebalance consumer group, không có transaction Kafka.
 
 ## 5. Khó khăn và cách xử lý
 
-Ghi lỗi thực tế, cách tái hiện, sửa đổi và kiểm tra lại.
+| # | Lỗi thực tế | Cách tái hiện | Sửa | Kiểm tra lại |
+|---|---|---|---|---|
+| 1 | TODO 2 gọi `transaction = db.transaction()` không dùng `with`, rồi `transaction.commit()`. `transaction()` là context manager nên không có `BEGIN`; `insert_shipment` tự commit order. | `-k m2`: test rollback lỗi `assert 1 == 0` (order vẫn còn sau lỗi). | Bọc hai lần ghi trong `with db.transaction():`; transaction con bên trong tham gia transaction ngoài nên cùng rollback. | 2 test outbox atomic PASSED. |
+| 2 | TODO 2 gọi `insert_outbox_event(event_id=..., aggregate_type=...)` nhưng engine nhận **một dict** với khóa `id`, `aggregatetype`, `aggregateid`, `type`, `payload`. | `TypeError: unexpected keyword argument 'event_id'`. | Truyền dict đúng khóa. | Test commit PASSED. |
+| 3 | TODO 3 vẫn là placeholder `placeholder.topic`. | Test router lỗi `assert all(m.topic == ...)` tại dòng 74. | `broker.produce` tới `{prefix}.outbox.event.{aggregatetype}`, key = `aggregateid`, value = `json.loads(payload)`, headers `event_id`/`event_type`. | 3/3 test M2 PASSED. |
+| 4 | TODO 4 truyền cả dict `after` vào `upsert_shipment`/`append_shipment` (hàm nhận 5 tham số riêng) và gọi `broker.commit_offsets` (không tồn tại, engine chỉ có `commit_offset` cho từng partition). Ngoài ra tombstone `continue` trước bước kiểm tra crash. | `TypeError` ở thông điệp đầu tiên; sau đó `AttributeError` khi commit. | Tách `shipment_id, depot_id, cod_amount_vnd, status, lsn`; commit từng partition; đếm và kiểm tra crash cho mọi thông điệp kể cả tombstone. | `-k m3` 2 passed; edge test tombstone-only và multiple-crashes PASSED. |
+| 5 | TODO 6 gọi `pause_connector()`, `resume_connector()`, `emit_heartbeat()` thiếu `slot_name`, và dùng `measure_wal_lag_bytes` (không tồn tại). Sau khi drop slot lại đo lag của slot — luôn ra 0 vì slot không còn, không chứng minh WAL đã được thu hồi. | `TypeError: pause_connector() missing 1 required positional argument: 'slot_name'`. | Truyền `"logix_cod_slot"`, dùng `get_slot_lag_bytes`; sau drop + reclaim đo `total_retained_wal_bytes()`. | `-k m4` 1 passed (lag 50.918 → 0, retained WAL 0). |
+| 6 | Log lưu bằng `Tee-Object` trên Windows PowerShell 5.1 được ghi dạng UTF-16, Git coi là file nhị phân (`Bin`). | `git show --stat` hiện `Bin 0 -> 1484 bytes`. | Có thể tạo lại bằng `Out-File -Encoding utf8`; nội dung log không bị sửa tay. | Đọc lại log: dòng cuối `2 passed, 8 deselected`. |
 
 ## 6. Tự đánh giá và sử dụng AI
 
-Đối chiếu từng CP với docs/RUBRIC.md, nêu phần chưa đạt. Ghi công cụ AI, mục đích sử dụng và việc bạn đã tự kiểm chứng.
+**Đối chiếu với `docs/RUBRIC.md`:**
+
+| CP | Điểm tối đa | Bằng chứng | Tự đánh giá |
+|---|---:|---|---|
+| CP1 / M1 — Delete Visibility | 15 | `pytest-m1.txt` (2 passed); batch không thấy `LX-DEL-001` và `DELIVERY_FAILED`; CDC có 1 delete, 1 tombstone, đủ 4 trạng thái | Đạt |
+| CP2 / M2 — Transactional Outbox | 20 | `pytest-m2.txt` (3 passed); commit ghi cả hai bảng, lỗi thì cả hai rỗng, routing đúng topic/key/headers | Đạt |
+| CP3 / M3 — Crash-and-Replay | 35 | `pytest-m3.txt` (2 passed); merge khớp golden 5 dòng / 2.650.000 đồng / cùng SHA-256; append 12 → 16 | Đạt (cả hai tiêu chí crash/replay) |
+| CP4 / M4 — Slot Hygiene | 15 | `pytest-m4.txt` (1 passed); lag 50.918 > 32.768, heartbeat → 0, drop + reclaim → 0 | Đạt |
+| CP5 / M5 — Schema BACKWARD | 15 | `pytest-m5.txt` (2 passed); v1, v2 chấp nhận; v3 từ chối `customs_clearance_code`, v4 từ chối `cod_amount_vnd` | Đạt |
+
+Toàn bộ: `lab/tests/autograder` **10 passed**; `test_edge_cases.py` + `test_frozen.py` **18 passed**; `check_frozen.py`: `FROZEN OK: 17/17`. Không sửa engine, raw-data, test hay checksum.
+
+**Sử dụng AI:**
+
+- **Công cụ:** Claude Code (model Claude Opus 5.5) trong ứng dụng Claude desktop.
+- **Mục đích:**
+  - Viết TODO 1 (`run_delete_visibility_drill`)
+  - Review và chỉ ra lỗi trong code tôi viết cho TODO 3 2, 4, 6, 7 (bảng ở mục 5), đề xuất bản sửa.
+  - Gợi ý code cho TODO 5 (`run_crash_and_replay_proof`)
+  - Giải thích các test M2 M3.
+- **Tự kiểm chứng:**
+  - Chạy lại từng milestone bằng `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "mX" -v` và lưu log vào `lab/results`.
+  - Chạy bộ test tổng, test biên và `check_frozen.py` trước khi nộp.
+  - Đối chiếu các số trong báo cáo (lag, số dòng, tổng COD, SHA-256, lý do từ chối schema) với output thật của hàm, không chép số mẫu của đề.
 
 ## 7. Tài liệu tham khảo
-
-Liệt kê nguồn và phần tham khảo, hoặc ghi không dùng nguồn ngoài.
