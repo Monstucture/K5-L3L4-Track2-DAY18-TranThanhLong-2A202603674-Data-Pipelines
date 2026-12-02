@@ -7,7 +7,7 @@
 - Lớp: L3 Track 2
 - Repo bài nộp: https://github.com/Monstucture/K5-L3L4-Track2-DAY18-TranThanhLong-2A202603674-Data-Pipelines
 - Commit được nộp: 
-- Python, hệ điều hành và phiên bản dependency thực tế: python 3.12.10, Windows 11
+- Python, hệ điều hành và phiên bản dependency thực tế: python 3.12.10, Windows 11, dependency pytest-8.4.2, pluggy-1.7.0
 
 ## 2. Tóm tắt cách làm
 
@@ -19,15 +19,38 @@ Dẫn đến code `../../lab/src/template.py` và log đã tạo trong `../../la
 
 ### M1 — Delete Visibility
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: Batch không thấy LX-DEL-001 và DELIVERY_FAILED; CDC có delete, tombstone và đủ trạng thái trung gian.
+- Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m1" -v`
+- Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 2 test M1 (8 deselected): **2 passed** 
+- Log: [`../../lab/results/pytest-m1.txt`](../../lab/results/pytest-m1.txt)
+- Commit: `dc46579b046c6132065ffc0f21f56bee636d513b`
+
+Tạo slot `logix_m1_slot` tại LSN 0 trước khi nạp dữ liệu, insert 10 vận đơn seed, cập nhật `LX-HOP-001` qua `IN_TRANSIT → DELIVERY_FAILED → COD_COLLECTED`, rồi hard-delete `LX-DEL-001` (ts `1764664000000`). Sau đó đọc hai luồng: `extract_nightly_batch(since_ts_ms=0)` và `read_cdc_events("logix_m1_slot", include_tombstones=True)`.
+
+- Batch là một lần `SELECT` trạng thái hiện tại của bảng. Dòng `LX-DEL-001` đã bị `DELETE` vật lý nên không còn để đọc; downstream chỉ dùng batch sẽ giữ mãi vận đơn này. Ba lần cập nhật của `LX-HOP-001` ghi đè lên cùng một dòng, nên batch chỉ thấy `COD_COLLECTED` và mất hẳn trạng thái `DELIVERY_FAILED` (lần giao thất bại, quan trọng với đối soát COD).
+- CDC đọc WAL theo thứ tự LSN từ slot, nên mỗi thay đổi là một sự kiện riêng: có đủ 4 trạng thái của `LX-HOP-001` theo đúng thứ tự, có sự kiện delete mang ảnh `before` của dòng bị xóa, và theo sau là tombstone (`value=None`) để Kafka log compaction xóa key `LX-DEL-001`.
+- Khi lọc, phải kiểm tra `isinstance(e["value"], dict)` trước khi đọc `e["value"]["op"]` vì tombstone có `value=None`.
 
 ### M2 — Transactional Outbox
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: Ghi thành công có cả hai bảng; khi lỗi cả hai bảng rỗng; routing đúng topic, key và headers.
+Hàm `write_order_and_outbox_atomic` ghi vận đơn vào `cod_shipments` và bản ghi sự kiện vào `outbox_events` trong cùng một khối `with db.transaction():`. Hàm `route_outbox_event` mô phỏng Debezium Outbox Event Router: đọc bản ghi outbox và produce sang Kafka.
+
+- Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m2" -v`
+- Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 3 test M2 (7 deselected): **3 passed** 
+- Log: [`../../lab/results/pytest-m2.txt`](../../lab/results/pytest-m2.txt)
+- Commit: `3dc289e929c146e6a418633fe76bd73892357603`
+
+- Ghi song song ghi order và gửi sự kiện là hai thao tác tách rời, crash ở giữa sẽ để lại order mà không có sự kiện, khiến downstream (đối soát COD) không biết vận đơn tồn tại. Outbox đặt sự kiện thành một dòng trong cùng database, cùng transaction với order, nên hai lần ghi cùng commit hoặc cùng rollback. Test rollback chứng minh điều này: lỗi xảy ra sau khi order đã insert nhưng cả hai bảng vẫn rỗng.
+- Transaction lồng nhau `insert_shipment` và `insert_outbox_event` tự mở `with self.transaction()` bên trong; khi đã có transaction ngoài, chúng tham gia transaction đó thay vì tự commit. Vì vậy bắt buộc phải bọc bằng `with db.transaction():` ở ngoài. Nếu gọi `db.transaction()` mà không dùng `with`, `insert_shipment` sẽ tự commit và order vẫn còn sau lỗi (lỗi tôi đã gặp ở bản đầu: `assert 1 == 0`).
+- Kafka chỉ đảm bảo thứ tự trong một partition, và partition được chọn bằng hash của key. Dùng `aggregateid` (mã vận đơn) làm key nên mọi sự kiện của một vận đơn vào cùng partition, consumer không bao giờ thấy `COD_COLLECTED` trước `CREATED`. Nếu dùng `event_id` làm key, 3 sự kiện sẽ rải ra nhiều partition và có thể bị đảo thứ tự.
 
 ### M3 — Crash-and-Replay Proof
 
-Ghi hành vi quan sát được, lệnh kiểm tra, commit và đường dẫn log. Giải thích bằng kết quả của bạn: Merge sau replay khớp golden: 5 dòng, 2.650.000 đồng và cùng SHA-256. Append từ 12 lên 16 dòng khi replay 4 thông điệp.
+
+
+- Lệnh kiểm tra: `python lab/tools/test_lab.py lab/tests/autograder/test_lab.py -k "m3" -v`
+- Kết quả: pytest thu thập 10 item trong `test_lab.py`, chọn 3 test M2 (7 deselected): **3 passed** 
+- Log: [`../../lab/results/pytest-m3.txt`](../../lab/results/pytest-m3.txt)
+- Commit: `3dc289e929c146e6a418633fe76bd73892357603`
 
 ### M4 — Replication Slot Hygiene
 
