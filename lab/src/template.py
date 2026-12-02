@@ -299,12 +299,31 @@ def run_slot_hygiene_drill(
         5. Recovery B (Long-term stop): `drop_replication_slot` -> `reclaim_wal` -> measure `retained_wal_after_drop_bytes`.
     """
     # TODO 6: Replace placeholder with Slot Hygiene drill implementation.
-    _ = (wal_alert_threshold_bytes, noise_writes)
+    slot = "logix_cod_slot"
+    db = SourceDatabase()
+    db.create_replication_slot(slot, start_lsn=0)
+
+    # Connector stopped, but the slot still holds WAL from LSN 0 while other tables keep writing
+    db.pause_connector(slot)
+    db.write_noise_events(noise_writes)
+    lag_while_paused_bytes = db.get_slot_lag_bytes(slot)
+    alert_triggered = lag_while_paused_bytes > wal_alert_threshold_bytes
+
+    # Recovery A: resume + heartbeat moves confirmed_flush_lsn past the noise WAL
+    db.resume_connector(slot)
+    db.emit_heartbeat(slot)
+    lag_after_heartbeat_bytes = db.get_slot_lag_bytes(slot)
+
+    # Recovery B: long-term stop -> drop the slot so nothing pins WAL, then reclaim it
+    db.drop_replication_slot(slot)
+    db.reclaim_wal()
+    retained_wal_after_drop_bytes = db.total_retained_wal_bytes()
+
     return {
-        "lag_while_paused_bytes": 0,
-        "alert_triggered": False,
-        "lag_after_heartbeat_bytes": -1,
-        "retained_wal_after_drop_bytes": -1,
+        "lag_while_paused_bytes": lag_while_paused_bytes,
+        "alert_triggered": alert_triggered,
+        "lag_after_heartbeat_bytes": lag_after_heartbeat_bytes,
+        "retained_wal_after_drop_bytes": retained_wal_after_drop_bytes,
     }
 
 
@@ -332,12 +351,39 @@ def check_schema_evolution_backward(
         - reasons: List[str]
     """
     # TODO 7: Implement BACKWARD compatibility check.
-    _ = (registry, subject, candidate_schema)
+    latest = registry.get_latest_schema(subject)
+    breaking_fields: List[str] = []
+    reasons: List[str] = []
+
+    if latest is not None:
+        old_fields = {f["name"]: f for f in latest["fields"]}
+
+        for field in candidate_schema["fields"]:
+            name = field["name"]
+            old = old_fields.get(name)
+
+            if old is None:
+                # New consumer reads old data that lacks this field, so it needs a default to fill in
+                if field.get("required", False) and "default" not in field:
+                    breaking_fields.append(name)
+                    reasons.append(f"New field '{name}' is required but has no default")
+            elif field["type"] != old["type"]:
+                breaking_fields.append(name)
+                reasons.append(f"Field '{name}' changed type {old['type']} -> {field['type']}")
+
+    if breaking_fields:
+        return {
+            "compatible": False,
+            "registered_version": None,
+            "breaking_fields": breaking_fields,
+            "reasons": reasons,
+        }
+
     return {
-        "compatible": False,
-        "registered_version": None,
+        "compatible": True,
+        "registered_version": registry.register_raw(subject, candidate_schema),
         "breaking_fields": [],
-        "reasons": ["Not implemented yet"],
+        "reasons": ["Compatible under BACKWARD"],
     }
 
 
